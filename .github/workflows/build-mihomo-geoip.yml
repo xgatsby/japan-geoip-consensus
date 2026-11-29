@@ -2,6 +2,10 @@ name: Build Mihomo GeoIP.dat
 
 on:
   workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/build-mihomo-geoip.yml'
+      - 'jp_ipv4_consensus.txt'
 
 permissions:
   contents: write
