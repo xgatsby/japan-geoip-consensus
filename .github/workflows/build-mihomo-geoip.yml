@@ -122,6 +122,72 @@ jobs:
           test -s ../../dist/inspect/cn.txt
           test -s ../../dist/inspect/jp.txt
 
+          # Keep ONLY the CN and JP GeoIP protobuf entries.
+          python3 - <<'PY'
+          from pathlib import Path
+
+          def varint(buf, pos):
+              value = 0
+              shift = 0
+              while pos < len(buf):
+                  byte = buf[pos]
+                  pos += 1
+                  value |= (byte & 0x7f) << shift
+                  if not byte & 0x80:
+                      return value, pos
+                  shift += 7
+                  if shift >= 64:
+                      raise ValueError("protobuf varint too long")
+              raise ValueError("truncated protobuf varint")
+
+          def fields(buf):
+              pos = 0
+              while pos < len(buf):
+                  start = pos
+                  tag, pos = varint(buf, pos)
+                  number, wire = tag >> 3, tag & 7
+                  if number == 0:
+                      raise ValueError("invalid protobuf field number")
+                  if wire == 0:
+                      value, pos = varint(buf, pos)
+                  elif wire == 1:
+                      value = buf[pos:pos+8]
+                      if len(value) != 8: raise ValueError("truncated fixed64")
+                      pos += 8
+                  elif wire == 2:
+                      size, pos = varint(buf, pos)
+                      value = buf[pos:pos+size]
+                      if len(value) != size: raise ValueError("truncated bytes field")
+                      pos += size
+                  elif wire == 5:
+                      value = buf[pos:pos+4]
+                      if len(value) != 4: raise ValueError("truncated fixed32")
+                      pos += 4
+                  else:
+                      raise ValueError(f"unsupported protobuf wire type {wire}")
+                  yield number, wire, value, buf[start:pos]
+
+          path = Path("../../dist/GeoIP.dat")
+          blob = path.read_bytes()
+          kept = []
+          codes = []
+          for number, wire, entry, raw in fields(blob):
+              if number != 1 or wire != 2:
+                  raise SystemExit("GeoIPList contains unexpected top-level field")
+              names = [v.decode("utf-8") for n,w,v,_ in fields(entry) if n == 1 and w == 2]
+              if len(names) != 1:
+                  raise SystemExit(f"GeoIP entry has invalid country_code: {names}")
+              code = names[0].lower()
+              if code in {"cn", "jp"}:
+                  kept.append(raw)
+                  codes.append(code)
+          if set(codes) != {"cn", "jp"} or len(codes) != 2:
+              raise SystemExit(f"Expected exactly CN and JP once, got {codes}")
+          path.write_bytes(b"".join(kept))
+          print(f"Filtered GeoIP categories: {codes}")
+          print(f"Filtered GeoIP.dat bytes: {path.stat().st_size}")
+          PY
+
       - name: Validate categories and CIDR preservation
         run: |
           set -euo pipefail
@@ -151,6 +217,44 @@ jobs:
               )
           if not Path("dist/GeoIP.dat").stat().st_size > 1024:
               raise SystemExit("GeoIP.dat unexpectedly small")
+          # Re-check the final binary: only CN and JP are permitted.
+          def read_varint(buf, pos):
+              value = 0
+              shift = 0
+              while pos < len(buf):
+                  byte = buf[pos]; pos += 1
+                  value |= (byte & 0x7f) << shift
+                  if not byte & 0x80: return value, pos
+                  shift += 7
+              raise ValueError("truncated varint")
+          def top_codes(buf):
+              pos = 0; result = []
+              while pos < len(buf):
+                  tag, pos = read_varint(buf, pos)
+                  number, wire = tag >> 3, tag & 7
+                  if number != 1 or wire != 2: raise ValueError("invalid GeoIPList")
+                  size, pos = read_varint(buf, pos)
+                  entry = buf[pos:pos+size]; pos += size
+                  ep = 0; names = []
+                  while ep < len(entry):
+                      etag, ep = read_varint(entry, ep)
+                      en, ew = etag >> 3, etag & 7
+                      if ew == 2:
+                          n, ep = read_varint(entry, ep)
+                          val = entry[ep:ep+n]; ep += n
+                          if en == 1: names.append(val.decode())
+                      elif ew == 0:
+                          _, ep = read_varint(entry, ep)
+                      elif ew == 1: ep += 8
+                      elif ew == 5: ep += 4
+                      else: raise ValueError("unsupported GeoIP entry wire type")
+                  if len(names) != 1: raise ValueError("invalid country_code")
+                  result.append(names[0].lower())
+              return result
+          final_codes = top_codes(Path("dist/GeoIP.dat").read_bytes())
+          if len(final_codes) != 2 or set(final_codes) != {"cn", "jp"}:
+              raise SystemExit(f"GeoIP.dat must contain ONLY CN and JP, got {final_codes}")
+          print(f"Final GeoIP categories: {final_codes}")
           print(f"CN category present: {len(cn)} canonical IPv4 CIDRs")
           print(f"JP source CIDRs: {len(source)}")
           print(f"JP output CIDRs: {len(jp)}")
