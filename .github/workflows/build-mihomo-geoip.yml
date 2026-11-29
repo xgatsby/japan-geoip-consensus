@@ -1,0 +1,178 @@
+name: Build Mihomo GeoIP.dat
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: japan-mihomo-geoip-dat
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout consensus source
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24.x"
+          cache: false
+
+      - name: Fetch global GeoIP base
+        run: |
+          set -euo pipefail
+          mkdir -p work dist
+          curl --fail --location --retry 3 \
+            https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip.dat \
+            -o work/global-GeoIP.dat
+          test -s work/global-GeoIP.dat
+          echo "Global base bytes: $(wc -c < work/global-GeoIP.dat)"
+
+      - name: Validate Japan consensus CIDRs
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import ipaddress
+          from pathlib import Path
+          p = Path("jp_ipv4_consensus.txt")
+          rows = [x.strip() for x in p.read_text().splitlines()
+                  if x.strip() and not x.lstrip().startswith("#")]
+          nets = [ipaddress.ip_network(x, strict=True) for x in rows]
+          if not 10000 <= len(nets) <= 20000:
+              raise SystemExit(f"CIDR count outside guardrail: {len(nets)}")
+          if any(n.version != 4 for n in nets):
+              raise SystemExit("IPv6 entry found in IPv4 source")
+          if len(set(nets)) != len(nets):
+              raise SystemExit("Duplicate CIDRs found")
+          ordered = sorted(nets, key=lambda n: (int(n.network_address), n.prefixlen))
+          for a, b in zip(ordered, ordered[1:]):
+              if a.overlaps(b):
+                  raise SystemExit(f"Overlapping CIDRs: {a} / {b}")
+          print(f"Validated {len(nets)} unique, non-overlapping Japan IPv4 CIDRs")
+          PY
+
+      - name: Build merged V2Ray GeoIP database
+        run: |
+          set -euo pipefail
+          git clone --depth 1 https://github.com/v2fly/geoip.git work/v2fly-geoip
+          cp jp_ipv4_consensus.txt work/v2fly-geoip/jp_ipv4_consensus.txt
+          cp work/global-GeoIP.dat work/v2fly-geoip/global-GeoIP.dat
+          cat > work/v2fly-geoip/config.json <<'JSON'
+          {
+            "input": [
+              {
+                "type": "v2rayGeoIPDat",
+                "action": "add",
+                "args": {
+                  "uri": "./global-GeoIP.dat"
+                }
+              },
+              {
+                "type": "cutter",
+                "action": "remove",
+                "args": {
+                  "wantedList": ["jp"],
+                  "onlyIPType": "ipv4"
+                }
+              },
+              {
+                "type": "text",
+                "action": "add",
+                "args": {
+                  "name": "jp",
+                  "uri": "./jp_ipv4_consensus.txt",
+                  "onlyIPType": "ipv4"
+                }
+              }
+            ],
+            "output": [
+              {
+                "type": "v2rayGeoIPDat",
+                "action": "output",
+                "args": {
+                  "outputDir": "../../dist",
+                  "outputName": "GeoIP.dat"
+                }
+              },
+              {
+                "type": "text",
+                "action": "output",
+                "args": {
+                  "outputDir": "../../dist/inspect",
+                  "wantedList": ["cn", "jp"],
+                  "onlyIPType": "ipv4"
+                }
+              }
+            ]
+          }
+          JSON
+          cd work/v2fly-geoip
+          go run ./ -c config.json
+          test -s ../../dist/GeoIP.dat
+          test -s ../../dist/inspect/cn.txt
+          test -s ../../dist/inspect/jp.txt
+
+      - name: Validate categories and CIDR preservation
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import ipaddress
+          from pathlib import Path
+
+          def load(path):
+              return [ipaddress.ip_network(x.strip(), strict=True)
+                      for x in Path(path).read_text().splitlines()
+                      if x.strip() and not x.lstrip().startswith("#")]
+
+          cn = load("dist/inspect/cn.txt")
+          jp = load("dist/inspect/jp.txt")
+          source = load("jp_ipv4_consensus.txt")
+          if not cn:
+              raise SystemExit("Required CN category is empty or missing")
+          if len(jp) != len(source) or set(jp) != set(source):
+              raise SystemExit(
+                  f"JP CIDRs differ from consensus: source={len(source)} output={len(jp)}"
+              )
+          if not Path("dist/GeoIP.dat").stat().st_size > 1024:
+              raise SystemExit("GeoIP.dat unexpectedly small")
+          print(f"CN category present: {len(cn)} IPv4 CIDRs")
+          print(f"JP category exact match: {len(jp)} IPv4 CIDRs")
+          print(f"GeoIP.dat bytes: {Path('dist/GeoIP.dat').stat().st_size}")
+          PY
+
+      - name: Validate with Mihomo v1.19.34
+        run: |
+          set -euo pipefail
+          go install github.com/metacubex/mihomo@v1.19.34
+          cat > work/mihomo-test.yaml <<'YAML'
+          mixed-port: 17890
+          mode: rule
+          geodata-mode: true
+          rules:
+            - GEOIP,CN,DIRECT
+            - GEOIP,JP,DIRECT
+            - MATCH,DIRECT
+          YAML
+          "$(go env GOPATH)/bin/mihomo" -t -d "$PWD/dist" -f work/mihomo-test.yaml
+
+      - name: Create checksum and publish
+        run: |
+          set -euo pipefail
+          sha256sum dist/GeoIP.dat > dist/GeoIP.dat.sha256
+          install -m 0644 dist/GeoIP.dat ./GeoIP.dat
+          install -m 0644 dist/GeoIP.dat.sha256 ./GeoIP.dat.sha256
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add GeoIP.dat GeoIP.dat.sha256
+          if git diff --cached --quiet; then
+            echo "No output changes"
+          else
+            git commit -m "build: publish Mihomo GeoIP.dat with Japan consensus"
+            git push
+          fi
