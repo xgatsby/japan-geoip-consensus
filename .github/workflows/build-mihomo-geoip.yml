@@ -150,6 +150,55 @@ jobs:
           print(f"GeoIP.dat bytes: {Path('dist/GeoIP.dat').stat().st_size}")
           PY
 
+      - name: Build and validate full GeoIP MetaDB
+        run: |
+          set -euo pipefail
+          go install -trimpath github.com/metacubex/geo/cmd/geo@master
+          "$(go env GOPATH)/bin/geo" convert ip -i v2ray -o meta -f dist/geoip.metadb dist/GeoIP.dat
+          test -s dist/geoip.metadb
+          cat > work/validate-metadb.go <<'GO'
+          package main
+          import (
+            "bufio"
+            "fmt"
+            "net"
+            "os"
+            "strings"
+            "github.com/oschwald/maxminddb-golang"
+          )
+          func firstIP(path string) net.IP {
+            f, err := os.Open(path); if err != nil { panic(err) }; defer f.Close()
+            s := bufio.NewScanner(f)
+            for s.Scan() {
+              line := strings.TrimSpace(s.Text())
+              if line == "" || strings.HasPrefix(line, "#") { continue }
+              ip, _, err := net.ParseCIDR(line); if err != nil { panic(err) }
+              return ip
+            }
+            if err := s.Err(); err != nil { panic(err) }
+            panic("no CIDR in " + path)
+          }
+          func main() {
+            db, err := maxminddb.Open("dist/geoip.metadb"); if err != nil { panic(err) }; defer db.Close()
+            if db.Metadata.DatabaseType != "Meta-geoip0" || db.Metadata.IPVersion != 6 {
+              panic(fmt.Sprintf("unexpected MetaDB metadata: %s / IPv%d", db.Metadata.DatabaseType, db.Metadata.IPVersion))
+            }
+            for _, item := range []struct{ path, want string }{
+              {"dist/inspect/cn.txt", "cn"},
+              {"dist/inspect/jp.txt", "jp"},
+            } {
+              ip := firstIP(item.path)
+              var got string
+              if err := db.Lookup(ip, &got); err != nil { panic(err) }
+              if got != item.want { panic(fmt.Sprintf("%s lookup: got %q, want %q", ip, got, item.want)) }
+              fmt.Printf("MetaDB lookup OK: %s => %s\\n", ip, got)
+            }
+          }
+          GO
+          go get github.com/oschwald/maxminddb-golang@v1.13.1
+          go run work/validate-metadb.go
+          test "$(wc -c < dist/geoip.metadb)" -gt 1024
+
       - name: Validate with Mihomo v1.19.34
         run: |
           set -euo pipefail
@@ -169,11 +218,14 @@ jobs:
         run: |
           set -euo pipefail
           sha256sum dist/GeoIP.dat > dist/GeoIP.dat.sha256
+          sha256sum dist/geoip.metadb > dist/geoip.metadb.sha256
           install -m 0644 dist/GeoIP.dat ./GeoIP.dat
           install -m 0644 dist/GeoIP.dat.sha256 ./GeoIP.dat.sha256
+          install -m 0644 dist/geoip.metadb ./geoip.metadb
+          install -m 0644 dist/geoip.metadb.sha256 ./geoip.metadb.sha256
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add GeoIP.dat GeoIP.dat.sha256
+          git add GeoIP.dat GeoIP.dat.sha256 geoip.metadb geoip.metadb.sha256
           if git diff --cached --quiet; then
             echo "No output changes"
           else
