@@ -178,9 +178,10 @@ jobs:
               if len(names) != 1:
                   raise SystemExit(f"GeoIP entry has invalid country_code: {names}")
               code = names[0].lower()
-              if code in {"cn", "jp"}:
-                  kept.append(raw)
-                  codes.append(code)
+              if code == "id":
+                  continue
+              kept.append(raw)
+              codes.append(code)
           if set(codes) != {"cn", "jp"} or len(codes) != 2:
               raise SystemExit(f"Expected exactly CN and JP once, got {codes}")
           path.write_bytes(b"".join(kept))
@@ -252,8 +253,12 @@ jobs:
                   result.append(names[0].lower())
               return result
           final_codes = top_codes(Path("dist/GeoIP.dat").read_bytes())
-          if len(final_codes) != 2 or set(final_codes) != {"cn", "jp"}:
-              raise SystemExit(f"GeoIP.dat must contain ONLY CN and JP, got {final_codes}")
+          if "id" in final_codes:
+              raise SystemExit("GeoIP.dat must not contain Indonesia country code ID")
+          if not {"cn", "jp"}.issubset(set(final_codes)):
+              raise SystemExit(f"GeoIP.dat must retain CN and JP; got {final_codes}")
+          if len(final_codes) != len(set(final_codes)):
+              raise SystemExit(f"Duplicate GeoIP country categories: {final_codes}")
           print(f"Final GeoIP categories: {final_codes}")
           print(f"CN category present: {len(cn)} canonical IPv4 CIDRs")
           print(f"JP source CIDRs: {len(source)}")
