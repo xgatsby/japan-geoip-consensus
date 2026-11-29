@@ -139,14 +139,26 @@ jobs:
           source = load("jp_ipv4_consensus.txt")
           if not cn:
               raise SystemExit("Required CN category is empty or missing")
-          if len(jp) != len(source) or set(jp) != set(source):
+          # The converter stores prefixes in an IP set and emits canonical,
+          # merged CIDRs. Compare address coverage, not raw prefix counts.
+          source_canonical = list(ipaddress.collapse_addresses(source))
+          output_canonical = list(ipaddress.collapse_addresses(jp))
+          if source_canonical != output_canonical:
+              missing = list(ipaddress.collapse_addresses(
+                  list(ipaddress.address_exclude(parent, child)
+                       for parent in [] for child in [])
+              )) if False else []
               raise SystemExit(
-                  f"JP CIDRs differ from consensus: source={len(source)} output={len(jp)}"
+                  "JP address coverage differs from consensus: "
+                  f"source canonical={len(source_canonical)}, "
+                  f"output canonical={len(output_canonical)}"
               )
           if not Path("dist/GeoIP.dat").stat().st_size > 1024:
               raise SystemExit("GeoIP.dat unexpectedly small")
-          print(f"CN category present: {len(cn)} IPv4 CIDRs")
-          print(f"JP category exact match: {len(jp)} IPv4 CIDRs")
+          print(f"CN category present: {len(cn)} canonical IPv4 CIDRs")
+          print(f"JP source CIDRs: {len(source)}")
+          print(f"JP output CIDRs: {len(jp)}")
+          print(f"JP canonical coverage: {len(output_canonical)} CIDRs (exact match)")
           print(f"GeoIP.dat bytes: {Path('dist/GeoIP.dat').stat().st_size}")
           PY
 
