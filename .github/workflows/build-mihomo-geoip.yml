@@ -144,10 +144,6 @@ jobs:
           source_canonical = list(ipaddress.collapse_addresses(source))
           output_canonical = list(ipaddress.collapse_addresses(jp))
           if source_canonical != output_canonical:
-              missing = list(ipaddress.collapse_addresses(
-                  list(ipaddress.address_exclude(parent, child)
-                       for parent in [] for child in [])
-              )) if False else []
               raise SystemExit(
                   "JP address coverage differs from consensus: "
                   f"source canonical={len(source_canonical)}, "
