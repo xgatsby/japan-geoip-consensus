@@ -179,13 +179,13 @@ jobs:
             panic("no CIDR in " + path)
           }
           func main() {
-            db, err := maxminddb.Open("dist/geoip.metadb"); if err != nil { panic(err) }; defer db.Close()
+            db, err := maxminddb.Open("../dist/geoip.metadb"); if err != nil { panic(err) }; defer db.Close()
             if db.Metadata.DatabaseType != "Meta-geoip0" || db.Metadata.IPVersion != 6 {
               panic(fmt.Sprintf("unexpected MetaDB metadata: %s / IPv%d", db.Metadata.DatabaseType, db.Metadata.IPVersion))
             }
             for _, item := range []struct{ path, want string }{
-              {"dist/inspect/cn.txt", "cn"},
-              {"dist/inspect/jp.txt", "jp"},
+              {"../dist/inspect/cn.txt", "cn"},
+              {"../dist/inspect/jp.txt", "jp"},
             } {
               ip := firstIP(item.path)
               var got string
@@ -195,8 +195,11 @@ jobs:
             }
           }
           GO
+          cd work
+          go mod init jp-metadb-validator
           go get github.com/oschwald/maxminddb-golang@v1.13.1
-          go run work/validate-metadb.go
+          go run validate-metadb.go
+          cd ..
           test "$(wc -c < dist/geoip.metadb)" -gt 1024
 
       - name: Validate with Mihomo v1.19.34
