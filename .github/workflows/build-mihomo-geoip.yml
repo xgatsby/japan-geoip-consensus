@@ -122,7 +122,7 @@ jobs:
           test -s ../../dist/inspect/cn.txt
           test -s ../../dist/inspect/jp.txt
 
-          # Keep ONLY the CN and JP GeoIP protobuf entries.
+          # Keep every global GeoIP protobuf entry except Indonesia (ID).
           python3 - <<'PY'
           from pathlib import Path
 
@@ -182,8 +182,12 @@ jobs:
                   continue
               kept.append(raw)
               codes.append(code)
-          if set(codes) != {"cn", "jp"} or len(codes) != 2:
-              raise SystemExit(f"Expected exactly CN and JP once, got {codes}")
+          if "id" in codes:
+              raise SystemExit("GeoIP.dat must not contain Indonesia country code ID")
+          if not {"cn", "jp"}.issubset(set(codes)):
+              raise SystemExit(f"Required CN and JP categories missing: {codes}")
+          if len(codes) != len(set(codes)):
+              raise SystemExit(f"Duplicate GeoIP country categories: {codes}")
           path.write_bytes(b"".join(kept))
           print(f"Filtered GeoIP categories: {codes}")
           print(f"Filtered GeoIP.dat bytes: {path.stat().st_size}")
